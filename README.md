@@ -1,457 +1,87 @@
-# Claude Triple-System + Level 8
+# 多模型共用的 AI 工作流
 
-[中文](#中文) | [English](#english)
-
----
-
-<a id="中文"></a>
-
-## 中文
-
-一套面向 Claude Code 与 Codex 的共享轻量开发工作流；保留原生 Hooks 和按需专家能力，
-统一任务分级、范围确认、计划、单次审查、验证与记忆语义。
-
-### Codex 适配
-
-本仓库同时维护一个不会修改 Claude 运行路径的 Codex 原生适配器：
+一份工作思路、一套 harness、一组 skill，接到每个 AI 编码工具上（Claude Code、Codex、Hermes 承载的 DeepSeek / Grok / Kimi 等，以及以后的新工具）。只维护这一个目录，约定放在 `~/.agents`。
 
 ```bash
-bash adapters/codex/install.sh
+git clone https://github.com/ailin546/claude-triple-system-level8.git ~/.agents
+ln -s ~/.agents/bin/secret-grant ~/.local/bin/secret-grant   # 放进 PATH 里任一目录即可
 ```
 
-Claude 继续使用现有 `.claude/`、`CLAUDE.md` 和 Hooks；Codex 使用由
-`shared/workflow/` 生成并校验的 `adapters/codex/`。共享 manifest 映射两端的
-路由、澄清、计划、验证、迭代、审查、诊断和交接能力。两端共享 `~/.memory/`
-和项目级 `PROJECT/.memory/`，但不共享 Hook 锁、日志、会话和模式状态。设计边界见
-[`docs/UNIFIED_WORKFLOW.md`](docs/UNIFIED_WORKFLOW.md)，Codex 使用方式见
-[`docs/CODEX_USAGE.md`](docs/CODEX_USAGE.md)。
+然后按下面「已接入的工具」和「接入新工具的清单」把你用的工具接上。依赖只有 Node.js（hook 脚本用）。
 
-维护与防漂移检查：
+```
+AGENTS.md              工作思路（所有模型通用，不写工具专属用法）
+docs/                  按需读取的长文
+skills/<名字>/SKILL.md  共享 skill（开放的 SKILL.md 格式）
+harness/pre-shell.js   shell 命令守卫（危险命令拦截 + 凭据读取拦截 + fix 提交根因提醒）
+bin/secret-grant       用户授权 AI 临时读取某个凭据文件（只能你自己在终端运行）
+harness/hooks/         守卫规则与单元测试
+state/                 守卫开关状态
+```
+
+来源：精简自本仓库早期的 Triple-System + Level 8 框架（只支持 Claude Code），原版保留在 [`legacy-triple-system`](https://github.com/ailin546/claude-triple-system-level8/tree/legacy-triple-system) 分支。
+
+## 已接入的工具
+
+下面是已验证过的接法。表中的链接都指向 `~/.agents` 里的文件；hook 命令里的 `node` 如果在工具的 hook 环境里找不到，改成 `command -v node` 给出的绝对路径。
+
+| 工具 | 工作思路 | skill | harness |
+|---|---|---|---|
+| Claude Code | `~/.claude/CLAUDE.md` 第一行 `@~/.agents/AGENTS.md` | `~/.claude/skills/<名字>` → 链接到这里 | `~/.claude/settings.json` 的 PreToolUse(Bash)，立即生效 |
+| Codex | `~/.codex/AGENTS.md` → 链接到 `AGENTS.md` | 原生读取 `~/.agents/skills`，无需配置 | `~/.codex/hooks.json` 的 PreToolUse（不设 matcher，由脚本自己识别 shell 工具）。**需要在 Codex 交互界面输入 `/hooks` 信任一次**，否则不会运行 |
+| Hermes（DeepSeek / Grok / Kimi 等） | `~/.hermes/SOUL.md` 末尾的 Shared Workflow 段，指向 `AGENTS.md` 并说明编码任务以它为准 | `~/.hermes/config.yaml` 的 `skills.external_dirs` | `~/.hermes/config.yaml` 的 `hooks.pre_tool_call`（matcher: terminal，fail_closed）。**需要同意一次**（`--accept-hooks` 或启动时确认），用 `hermes hooks doctor` 检查 |
+
+## 接入新工具的清单
+
+1. **工作思路**：工具能读全局指令文件的，把那个文件链接到 `~/.agents/AGENTS.md`，或在其中写一行导入。只有人设或系统提示入口的，加一行：「开始任何任务前，先读取 `~/.agents/AGENTS.md` 并遵守其中的规则。」
+2. **skill**：工具支持 SKILL.md 的，把它的 skill 目录指向 `~/.agents/skills`（支持配置外部目录就配置，不支持就逐个建链接）。不支持的工具靠 AGENTS.md 末尾的 skill 表兜底，模型会自己去读。
+3. **harness**：工具支持「执行 shell 前调用外部命令」的 hook，配置为：
+
+   ```
+   node ~/.agents/harness/pre-shell.js
+   ```
+
+   协议：stdin 传 JSON，命令取自 `tool_input.command` 或 `tool_input.cmd`（字符串或参数数组），也兼容字符串 `tool_input` 或顶层 `command`；工具名不限，文件编辑类工具（apply_patch、write、edit 等）自动跳过。拦截时 exit 2，stdout 输出 `{"decision":"block","reason":…}`。支持的话设为 fail-closed。
+4. 接好后让该工具执行 `chmod 777 ./not-here.txt`（文件不存在，命令无害），确认被拦截且信息以 `[careful-guard]` 开头。不要用 `rm -rf` 测试：有些工具（比如 Codex）自己就会拦它，分不清是谁拦的。
+
+**Gemini CLI**（尚未验证）：`~/.gemini/GEMINI.md` 链接到 `AGENTS.md`；skill 和 hook 按所装版本的文档接入。
+
+## 凭据读取授权
+
+AI 通过 shell 命令读取凭据文件（`.env`、`~/.ssh` 私钥、`~/.config/gh`、`~/.codex/auth.json`、`*.pem` 等）默认会被拦截，不受 careful 开关影响。需要让 AI 读取时，**在你自己的终端**运行：
 
 ```bash
-python3 scripts/sync_workflow.py
-python3 scripts/sync_workflow.py --check
+secret-grant ./.env            # 授权 30 分钟
+secret-grant ~/.ssh 10         # 授权整个目录 10 分钟
+secret-grant ./.env forever    # 永久授权，直到撤销
+secret-grant list              # 查看当前授权
+secret-grant revoke all        # 全部撤销
 ```
 
-### 系统架构
+授权记录在 `~/.agents/state/secret-grants.json`。AI 运行 `secret-grant`（`list` 除外）或改写这个文件都会被拦截。
 
-框架由共享流程内核、基础设施和按需能力组成：
+几点限制：
+- 这是防误读的护栏，不是安全边界：不写出路径的读取方式（例如递归搜索整个目录）拦不住。
+- Claude 的 Read 工具另有 `permissions.deny` 规则，授权后也读不了，AI 会改用 shell 命令读取。
+- Hermes 的 `read_file` 等文件工具由 Hermes 自带的保护拦截，`secret-grant` 对它们不起作用。
+- 请在独立的终端窗口里授权。在 AI 工具的对话框里运行（比如 Claude Code 的 `!` 命令）可能会被守卫当成 AI 的命令拦下。
 
-```
-┌─────────────────────────────────────────────────────────┐
-│  Shared Workflow Kernel: Fast · Standard · Heavy         │
-│  Confirm → Plan → Execute → Review → Verify → Summary    │
-├─────────────────────────────────────────────────────────┤
-│                                                         │
-│  ECC (基础设施)         hooks · 记忆 · 命令               │
-│  Native Process         条件澄清 · 单次审查 · 验证门      │
-│  Agency Agents (专业)   按需领域专家 Agent                │
-│                                                         │
-└─────────────────────────────────────────────────────────┘
-```
+## 版本管理
 
-| 层 | 系统 | 来源 | 提供什么 |
-|----|------|------|---------|
-| 基础设施 | [ECC](https://github.com/affaan-m/everything-claude-code) | affaan-m | Hooks 生命周期管理、共享记忆、模式学习、28 个斜杠命令 |
-| 流程 | Shared Workflow Kernel | 本项目 | Claude/Codex 同语义的轻量生命周期；Superpowers 活动入口已停用 |
-| 专业 | [Agency Agents](https://github.com/msitarzewski/agency-agents) | msitarzewski | 26 个领域专家（安全、架构、前端、DevOps 等） |
-| 协作 | 原生按需协作 | 本项目 | 只有独立、高价值子任务才使用多 Agent |
-
-### 工作原理
-
-#### 1. Hook 驱动的自动化
-
-框架通过 Claude Code 的 Hook 机制在关键节点自动执行逻辑，无需手动干预：
-
-| 时机 | 自动执行的操作 |
-|------|--------------|
-| **会话启动** (SessionStart) | 恢复上次会话状态、加载共享记忆、重置模式为 Fast |
-| **工具调用前** (PreToolUse) | 拦截危险命令（`rm -rf`、`DROP TABLE`）、编辑范围守卫、自动模式升档 |
-| **工具调用后** (PostToolUse) | 轻量格式化、`console.log` 警告、漂移检测、类型检查 |
-| **会话结束** (Stop) | 抽取高价值记忆、持久化会话状态、成本追踪 |
-| **上下文压缩前** (PreCompact) | 保存当前状态避免压缩丢失 |
-
-#### 2. 三档模式路由
-
-每个任务自动分配流程强度，Hook 按模式分层启用：
-
-| 模式 | 触发条件 | 自动启用 |
-|------|---------|---------|
-| **Fast**（默认） | 写文档、单文件小改、配置微调 | 基础 Hook（安全守卫 + 轻量格式化 + 记忆摘要） |
-| **Standard** | 跨文件功能开发、一般 bugfix | Fast + 漂移检测、质量门、类型检查、决策记忆 |
-| **Heavy** | 认证/支付/权限/迁移/部署 | Standard + Execution Brief 确认、严格验证、按风险一次审查 |
-
-**自动升档**：`pre-tool-escalate.js` 检测风险关键词（auth/payment/deploy）和跨文件累积（3 文件 → Standard，6 文件 → Heavy），5 分钟空闲自动重置。
-
-#### 3. 共享记忆系统
-
-三层记忆架构，跨会话、跨工具持久化知识：
-
-```
-.memory/
-├── today.md       ← 当日工作日志（会话结束自动写入）
-├── weekly.md      ← 本周摘要（次日自动归档）
-└── long-term.md   ← 永久知识库
-```
-
-- 会话启动时自动加载 `long-term.md` → `weekly.md` → `today.md`
-- 会话结束时自动抽取高价值信息（决策、约束、未完成事项）写入 `today.md`
-- 跨日自动归档（today → weekly）
-
-#### 4. 专家 Agent 按需路由
-
-只有任务可独立拆分且确有收益时才选择专家 Agent；默认由主会话完成：
-
-| 任务 | Agent | 任务 | Agent |
-|------|-------|------|-------|
-| React/Vue/CSS | frontend-developer | 安全审计 | security-engineer |
-| API/数据库 | backend-architect | CI/CD/Docker | devops-automator |
-| AI/ML | ai-engineer | 代码审查 | code-reviewer |
-| 系统设计 | software-architect | 快速原型 | rapid-prototyper |
-
-### 安装方式
-
-#### 方式一：直接使用（学习/体验）
+`~/.agents` 是一个 git 仓库（分支 `main`）。`state/`（授权记录、守卫开关）只在本机有效，已被 `.gitignore` 排除，不要提交或同步。
 
 ```bash
-git clone https://github.com/ailin546/claude-triple-system-level8.git
-cd claude-triple-system-level8
-claude   # 启动 Claude Code
+cd ~/.agents && git status          # 看改了什么
+cd ~/.agents && git log --oneline   # 看历史
 ```
 
-#### 方式二：作为子模块集成到现有项目
+- 改完先跑下面的测试，再提交。改坏了用 `git diff` 查看、`git restore <文件>` 还原。
+- 改了 `harness/` 下的脚本后，Hermes 需要重新批准：`hermes hooks revoke "<命令>"`，再启动一次 `hermes` 选同意。
+- 同步到其他电脑：同样 clone 到 `~/.agents`，再按上面「已接入的工具」重新做链接和配置。那些配置文件在各工具自己的目录里，不在这个仓库中，其中的绝对路径要按新电脑改。
+- 记忆：`AGENTS.md` 约定跨项目经验写在 `~/.memory/long-term.md`。这个目录不在本仓库里，没有就忽略，想用就自己建（可以单独做成一个私有仓库）。
+
+## 改动后的检查
 
 ```bash
-cd your-project
-bash <(curl -sL https://raw.githubusercontent.com/ailin546/claude-triple-system-level8/main/install.sh) \
-  https://github.com/ailin546/claude-triple-system-level8.git
+cd ~/.agents/harness/hooks/__tests__ && for f in *.test.js; do node "$f" | tail -1; done
 ```
-
-这会自动：
-1. 将框架添加为 `.claude-system/` 子模块
-2. 符号链接 agents、skills、commands、rules 等到 `.claude/`
-3. 复制 `settings.json`（Hook 配置）
-4. 安装 git hook（后续 pull/checkout 自动重新链接）
-
-**更新框架**：
-```bash
-bash .claude-system/install.sh --update
-```
-
-### 手动命令
-
-以下命令在 Claude Code 对话中通过 `/命令名` 调用：
-
-#### 核心命令
-
-| 命令 | 说明 | 适用模式 |
-|------|------|---------|
-| `/plan` | 分析需求，生成分步实现计划，等待确认后再动手 | Standard+ |
-| `/verify` | 运行 lint、类型检查、测试，用实际输出验证结果 | 所有模式 |
-| `/code-review` | 对已写代码进行安全和质量审查 | Standard+ |
-
-#### 会话管理
-
-| 命令 | 说明 | 适用模式 |
-|------|------|---------|
-| `/save-session` | 保存当前会话状态到文件，便于日后恢复 | Standard+ |
-| `/resume-session` | 加载上次保存的会话，恢复完整上下文 | Standard+ |
-
-#### 安全与控制
-
-| 命令 | 说明 | 适用模式 |
-|------|------|---------|
-| `/careful` | 开关危险命令守卫（拦截 `rm -rf` 等） | 所有模式 |
-| `/freeze` | 锁定编辑范围到指定目录，防止越界修改 | 所有模式 |
-| `/unfreeze` | 解除编辑范围锁 | 所有模式 |
-
-#### 设计与审查
-
-| 命令 | 说明 | 适用模式 |
-|------|------|---------|
-| `/design-consultation` | 多角度设计咨询（UI + UX + 无障碍） | Standard+ |
-| `/codex:review` / `/codex:adversarial-review` / `/codex:rescue` | 通过官方 [codex-plugin-cc](https://github.com/openai/codex-plugin-cc) 插件进行跨 AI 代码审查与任务委派（首次使用 `/codex:setup`） | Standard+ |
-
-#### 推荐工作流
-
-```
-Fast 模式:    直接做 → /verify
-Standard 模式: 必要时确认范围 → /plan → 实施 → 按风险一次 /code-review → /verify
-Heavy 模式:    确认 Execution Brief → /plan → 实施 → 一次 /code-review → /verify
-```
-
-### 手动模式控制
-
-模式通常自动判定，但可手动覆盖：
-
-```bash
-# 在 Claude Code 对话中让 Claude 执行：
-node .claude/scripts/hooks/set-mode.js standard   # 升档到 Standard
-node .claude/scripts/hooks/set-mode.js heavy       # 升档到 Heavy
-node .claude/scripts/hooks/set-mode.js --reset     # 重置为 Fast
-```
-
-也可直接告诉 Claude：
-- "直接做" / "走轻量流程" → 降档
-- "需要完整审查" / "按重型流程来" → 升档
-
-### 目录结构
-
-```
-.
-├── CLAUDE.md                  ← 项目指令（Claude Code 自动加载）
-├── install.sh                 ← 一键安装脚本（子模块模式）
-├── setup-claude.sh            ← 链接脚本（符号链接框架到 .claude/）
-├── .memory/                   ← 跨工具共享记忆
-│   ├── today.md               ← 当日日志
-│   ├── weekly.md              ← 周度摘要
-│   └── long-term.md           ← 永久知识库
-└── .claude/
-    ├── settings.json          ← Hook 配置（所有 Hook 常驻注册，脚本内模式门控）
-    ├── agents/                ← 26 个专家 Agent 定义
-    ├── skills/                ← 29 个活动 Skill（共享流程 + 按需能力）
-    ├── commands/              ← 28 个斜杠命令
-    ├── rules/                 ← 11 个规则文件
-    ├── scripts/hooks/         ← 29 个 Hook 脚本
-    ├── strategies/            ← Playbook 和 Runbook
-    ├── shared-state/          ← 多 Agent 任务板（Heavy 模式）
-    ├── mcp-configs/           ← MCP server 模板
-    └── examples/              ← 工作流示例
-```
-
-### 许可证
-
-MIT
-
-### 来源
-
-- [affaan-m/everything-claude-code](https://github.com/affaan-m/everything-claude-code) (MIT)
-- [obra/superpowers](https://github.com/obra/superpowers)（MIT；仅保留历史来源署名，运行入口已停用）
-- [msitarzewski/agency-agents](https://github.com/msitarzewski/agency-agents) (MIT)
-
----
-
-<a id="english"></a>
-
-## English
-
-A shared lightweight workflow for Claude Code and Codex. It keeps native hooks and optional expert capabilities while unifying routing, scope confirmation, planning, bounded review, verification, and memory semantics.
-
-### Codex Adapter
-
-This repository also carries a native Codex adapter that does not modify the Claude runtime paths:
-
-```bash
-bash adapters/codex/install.sh
-```
-
-Claude continues to use the existing `.claude/`, `CLAUDE.md`, and hooks. Codex uses generated
-artifacts under `adapters/codex/`. The shared manifest maps routing, clarification, planning,
-verification, iteration, review, diagnostics, and handoff capabilities across both clients.
-Both tools share `~/.memory/` and `PROJECT/.memory/`, while hook locks, logs, sessions, and mode
-state remain tool-specific. See
-[`docs/UNIFIED_WORKFLOW.md`](docs/UNIFIED_WORKFLOW.md) for the compatibility contract.
-See [`docs/CODEX_USAGE.md`](docs/CODEX_USAGE.md) for the Codex-native lifecycle and usage.
-
-Generate and check adapter drift with:
-
-```bash
-python3 scripts/sync_workflow.py
-python3 scripts/sync_workflow.py --check
-```
-
-### Architecture
-
-The framework consists of a shared process kernel, infrastructure, and on-demand capabilities:
-
-```
-┌─────────────────────────────────────────────────────────┐
-│  Shared Workflow Kernel: Fast · Standard · Heavy         │
-│  Confirm → Plan → Execute → Review → Verify → Summary    │
-├─────────────────────────────────────────────────────────┤
-│                                                         │
-│  ECC (Infrastructure)    hooks · memory · commands       │
-│  Native Process          conditional scope · one review  │
-│  Agency Agents           on-demand domain expertise      │
-│                                                         │
-└─────────────────────────────────────────────────────────┘
-```
-
-| Layer | System | Source | What It Provides |
-|-------|--------|--------|-----------------|
-| Infrastructure | [ECC](https://github.com/affaan-m/everything-claude-code) | affaan-m | Hook lifecycle, shared memory, pattern learning, 28 slash commands |
-| Process | Shared Workflow Kernel | This project | Lightweight Claude/Codex lifecycle; Superpowers entrypoints are disabled |
-| Expertise | [Agency Agents](https://github.com/msitarzewski/agency-agents) | msitarzewski | 26 domain experts (security, architecture, frontend, DevOps, etc.) |
-| Coordination | Native on-demand collaboration | This project | Multi-agent use only for bounded, high-value independent work |
-
-### How It Works
-
-#### 1. Hook-Driven Automation
-
-The framework uses Claude Code's Hook mechanism to automatically execute logic at key lifecycle points — no manual intervention needed:
-
-| Timing | Automated Actions |
-|--------|------------------|
-| **Session Start** (SessionStart) | Restore previous session state, load shared memory, reset mode to Fast |
-| **Before Tool Use** (PreToolUse) | Block dangerous commands (`rm -rf`, `DROP TABLE`), edit scope guard, auto mode escalation |
-| **After Tool Use** (PostToolUse) | Light formatting, `console.log` warnings, drift detection, type checking |
-| **Session End** (Stop) | Extract high-value memory, persist session state, cost tracking |
-| **Before Compaction** (PreCompact) | Save state before context compression |
-
-#### 2. Three-Tier Mode Routing
-
-Each task is automatically assigned a process intensity level. Hooks are layered by mode:
-
-| Mode | Trigger | Auto-Enabled |
-|------|---------|-------------|
-| **Fast** (default) | Docs, single-file edits, config tweaks | Basic hooks (safety guard + light formatting + memory summary) |
-| **Standard** | Multi-file feature dev, general bugfixes | Fast + drift detection, quality gate, type checking, decision memory |
-| **Heavy** | Auth/payment/permissions/migration/deploy | Standard + confirmed Execution Brief, strict verification, one risk-based review |
-
-**Auto-escalation**: `pre-tool-escalate.js` detects risk keywords (auth/payment/deploy) and cross-file accumulation (3 files → Standard, 6 files → Heavy). Resets after 5 minutes idle.
-
-#### 3. Shared Memory System
-
-Three-layer memory architecture for cross-session, cross-tool knowledge persistence:
-
-```
-.memory/
-├── today.md       ← Daily work log (auto-written at session end)
-├── weekly.md      ← Weekly summary (auto-archived next day)
-└── long-term.md   ← Permanent knowledge base
-```
-
-- Auto-loaded at session start: `long-term.md` → `weekly.md` → `today.md`
-- High-value information (decisions, constraints, open items) auto-extracted at session end
-- Cross-day auto-archival (today → weekly)
-
-#### 4. Expert Agent On-Demand Routing
-
-Expert agents are selected only when a bounded independent subtask benefits from them; the main session is the default:
-
-| Task | Agent | Task | Agent |
-|------|-------|------|-------|
-| React/Vue/CSS | frontend-developer | Security audit | security-engineer |
-| API/Database | backend-architect | CI/CD/Docker | devops-automator |
-| AI/ML | ai-engineer | Code review | code-reviewer |
-| System design | software-architect | Rapid prototype | rapid-prototyper |
-
-### Installation
-
-#### Option 1: Direct Use (learning/exploration)
-
-```bash
-git clone https://github.com/ailin546/claude-triple-system-level8.git
-cd claude-triple-system-level8
-claude   # Start Claude Code
-```
-
-#### Option 2: Integrate as Submodule into Existing Project
-
-```bash
-cd your-project
-bash <(curl -sL https://raw.githubusercontent.com/ailin546/claude-triple-system-level8/main/install.sh) \
-  https://github.com/ailin546/claude-triple-system-level8.git
-```
-
-This automatically:
-1. Adds the framework as a `.claude-system/` submodule
-2. Symlinks agents, skills, commands, rules, etc. to `.claude/`
-3. Copies `settings.json` (hook configuration)
-4. Installs git hooks (auto-relinks on subsequent pull/checkout)
-
-**Update the framework**:
-```bash
-bash .claude-system/install.sh --update
-```
-
-### Manual Commands
-
-These commands are invoked via `/command-name` within a Claude Code conversation:
-
-#### Core Commands
-
-| Command | Description | Mode |
-|---------|-------------|------|
-| `/plan` | Analyze requirements, generate step-by-step plan, wait for confirmation | Standard+ |
-| `/verify` | Run lint, type check, tests; verify with actual output | All modes |
-| `/code-review` | Security and quality review of written code | Standard+ |
-
-#### Session Management
-
-| Command | Description | Mode |
-|---------|-------------|------|
-| `/save-session` | Save current session state for later restoration | Standard+ |
-| `/resume-session` | Load last saved session with full context | Standard+ |
-
-#### Safety & Control
-
-| Command | Description | Mode |
-|---------|-------------|------|
-| `/careful` | Toggle dangerous command guard (blocks `rm -rf`, etc.) | All modes |
-| `/freeze` | Lock edits to a specific directory | All modes |
-| `/unfreeze` | Remove edit scope lock | All modes |
-
-#### Design & Review
-
-| Command | Description | Mode |
-|---------|-------------|------|
-| `/design-consultation` | Multi-perspective design consultation (UI + UX + a11y) | Standard+ |
-| `/codex:review` / `/codex:adversarial-review` / `/codex:rescue` | Cross-AI code review and task delegation via the official [codex-plugin-cc](https://github.com/openai/codex-plugin-cc) plugin (first-time: `/codex:setup`) | Standard+ |
-
-#### Recommended Workflows
-
-```
-Fast mode:     Just do it → /verify
-Standard mode: confirm scope when needed → /plan → implement → one risk-based /code-review → /verify
-Heavy mode:    confirm Execution Brief → /plan → implement → one /code-review → /verify
-```
-
-### Manual Mode Control
-
-Mode is usually auto-determined, but can be manually overridden:
-
-```bash
-# Ask Claude to run in the conversation:
-node .claude/scripts/hooks/set-mode.js standard   # Escalate to Standard
-node .claude/scripts/hooks/set-mode.js heavy       # Escalate to Heavy
-node .claude/scripts/hooks/set-mode.js --reset     # Reset to Fast
-```
-
-Or tell Claude directly:
-- "Just do it" / "keep it lightweight" → downgrade
-- "Full review needed" / "use heavy process" → upgrade
-
-### Directory Structure
-
-```
-.
-├── CLAUDE.md                  ← Project instructions (auto-loaded by Claude Code)
-├── install.sh                 ← One-click installer (submodule mode)
-├── setup-claude.sh            ← Linker script (symlinks framework to .claude/)
-├── .memory/                   ← Cross-tool shared memory
-│   ├── today.md               ← Daily log
-│   ├── weekly.md              ← Weekly summary
-│   └── long-term.md           ← Permanent knowledge base
-└── .claude/
-    ├── settings.json          ← Hook config (all hooks registered, mode-gated in scripts)
-    ├── agents/                ← 26 expert agent definitions
-    ├── skills/                ← 29 active skills (shared workflow + on-demand capabilities)
-    ├── commands/              ← 28 slash commands
-    ├── rules/                 ← 11 rule files
-    ├── scripts/hooks/         ← 29 hook scripts
-    ├── strategies/            ← Playbooks and runbooks
-    ├── shared-state/          ← Multi-agent task board (Heavy mode)
-    ├── mcp-configs/           ← MCP server templates
-    └── examples/              ← Workflow examples
-```
-
-### License
-
-MIT
-
-### Sources
-
-- [affaan-m/everything-claude-code](https://github.com/affaan-m/everything-claude-code) (MIT)
-- [obra/superpowers](https://github.com/obra/superpowers) (MIT; historical source only, runtime entrypoints disabled)
-- [msitarzewski/agency-agents](https://github.com/msitarzewski/agency-agents) (MIT)
