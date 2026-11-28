@@ -1,9 +1,23 @@
-# 多模型共用的 AI 工作流
+# agents-workflow
+
+**English** — One workflow shared by every AI coding agent you use (Claude Code, Codex, Hermes with DeepSeek / Grok / Kimi, and whatever comes next). It keeps only three model-agnostic pieces, all built on open conventions:
+
+- **`AGENTS.md`** — working rules (plan before multi-file changes, root cause first, evidence before "done", credential boundaries). Tools that read `AGENTS.md` load it directly; others get a one-line pointer.
+- **`skills/`** — reusable procedures in the open `SKILL.md` format (verification gate, code-review gate, scope clarification, second opinion from another model, …).
+- **`harness/pre-shell.js`** — a shell-command guard speaking the common hook protocol (JSON on stdin, exit 2 to block). It blocks destructive commands and credential reads, with a user-only `secret-grant` command for temporary access.
+
+Clone it to `~/.agents`, then wire up each tool as described below. The only dependency is Node.js. The docs and skills are written in Chinese.
+
+The original Claude-only Triple-System framework is preserved on the [`legacy-triple-system`](https://github.com/ailin546/agents-workflow/tree/legacy-triple-system) branch.
+
+---
+
+**中文**
 
 一份工作思路、一套 harness、一组 skill，接到每个 AI 编码工具上（Claude Code、Codex、Hermes 承载的 DeepSeek / Grok / Kimi 等，以及以后的新工具）。只维护这一个目录，约定放在 `~/.agents`。
 
 ```bash
-git clone https://github.com/ailin546/claude-triple-system-level8.git ~/.agents
+git clone https://github.com/ailin546/agents-workflow.git ~/.agents
 ln -s ~/.agents/bin/secret-grant ~/.local/bin/secret-grant   # 放进 PATH 里任一目录即可
 ```
 
@@ -19,7 +33,7 @@ harness/hooks/         守卫规则与单元测试
 state/                 守卫开关状态
 ```
 
-来源：精简自本仓库早期的 Triple-System + Level 8 框架（只支持 Claude Code），原版保留在 [`legacy-triple-system`](https://github.com/ailin546/claude-triple-system-level8/tree/legacy-triple-system) 分支。
+来源：精简自本仓库早期的 Triple-System + Level 8 框架（只支持 Claude Code），原版保留在 [`legacy-triple-system`](https://github.com/ailin546/agents-workflow/tree/legacy-triple-system) 分支。
 
 ## 已接入的工具
 
